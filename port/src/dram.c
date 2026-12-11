@@ -58,6 +58,9 @@
 #endif
 
 #include "platform.h"
+#if defined(PLATFORM_IOS)
+#include <mach/mach.h>
+#endif
 #include "system.h"
 #include "portaddr.h"
 #include "xbla.h"
@@ -129,6 +132,35 @@ void *dramReserve(void)
     ((volatile char *)v1)[0] = 0;
 
     CloseHandle(hSec);
+    return v1;
+#elif defined(PLATFORM_IOS)
+    /* iOS: the app sandbox refuses POSIX shared memory, so map V1 as plain
+     * anonymous memory and alias it at V2 with vm_remap (copy = FALSE shares
+     * the same pages). portAddrInit has reserved the whole window, so both
+     * fixed ranges are ours to overwrite. */
+    void *v1 = mmap((void *)DRAM_V1_BASE, DRAM_SIZE, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    if (v1 == MAP_FAILED || v1 != (void *)DRAM_V1_BASE) {
+        sysFatalError("dram: could not map DRAM at %p", (void *)DRAM_V1_BASE);
+    }
+    {
+        vm_address_t k0 = (vm_address_t)DRAM_K0_BASE;
+        vm_prot_t cur = 0, max = 0;
+        kern_return_t kr = vm_remap(mach_task_self(), &k0, DRAM_SIZE, 0,
+                                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                                    mach_task_self(), (vm_address_t)v1, FALSE,
+                                    &cur, &max, VM_INHERIT_SHARE);
+        if (kr != KERN_SUCCESS || k0 != (vm_address_t)DRAM_K0_BASE) {
+            sysFatalError("dram: could not alias the KSEG0 mirror at %p (kr %d)",
+                          (void *)DRAM_K0_BASE, (int)kr);
+        }
+    }
+    void *v2 = (void *)DRAM_K0_BASE;
+    ((volatile char *)v1)[0] = 0x5A;
+    if (((volatile char *)v2)[0] != 0x5A) {
+        sysFatalError("dram: V1/V2 views do not share a backing store");
+    }
+    ((volatile char *)v1)[0] = 0;
     return v1;
 #else
     /* One shared file descriptor + two MAP_SHARED mmaps = one backing store,

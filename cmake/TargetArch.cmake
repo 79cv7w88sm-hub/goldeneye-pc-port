@@ -2,7 +2,13 @@
 # Modelled on the Perfect Dark PC port's cmake/TargetArch.cmake.
 
 function(target_architecture OUT_VAR)
-  if(CMAKE_CROSSCOMPILING)
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|arm64)$")
+    # Apple (macOS or an iOS cross-build): the one requested -arch.
+    set(_arch "${CMAKE_OSX_ARCHITECTURES}")
+    if(_arch STREQUAL "arm64")
+      set(_arch "aarch64")
+    endif()
+  elseif(CMAKE_CROSSCOMPILING)
     # Derive from the cross-compiler target, e.g. x86_64-w64-mingw32-gcc
     string(REGEX MATCH "^(i[3-6]86|x86_64|aarch64|arm|powerpc|wasm32)" _arch
            "${CMAKE_C_COMPILER_TARGET}")

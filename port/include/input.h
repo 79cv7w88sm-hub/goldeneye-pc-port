@@ -113,6 +113,7 @@ int  inputPadBindingReset(int act);                /* all seats; returns seats c
 
 /* Re-enumerate gamepads after a hotplug (SDL_CONTROLLERDEVICEADDED/REMOVED). */
 void inputRescanPads(void);
+int  inputPadConnected(int seat);                            /* a game controller is open in this seat */
 int  inputPadFamily(int seat);                               /* D471: 0 Xbox, 1 PS, 2 Nintendo */
 void inputPadHelpFmt(char *out, size_t n, const char *tmpl); /* D471: {A}{B}{X}{Y}{BACK}{START} */
 void inputPadHelpFmtFam(char *out, size_t n, const char *tmpl, int fam);

@@ -30,6 +30,8 @@ u32  audioGetAiLengthBytes(void);
 
 /* Queue the next block of mixed samples (len is in bytes). */
 void audioSetNextBuffer(const s16 *buf, u32 len);
+/* Silence the game while its window is inactive (see Game.Inactive). */
+void audioSetInactiveMute(int on);
 
 /* D470: output-device selection. audioDeviceRefresh() re-enumerates and
  * returns the count; audioDeviceName(i) is valid until the next refresh.

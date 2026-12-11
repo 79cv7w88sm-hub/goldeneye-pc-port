@@ -10,6 +10,11 @@
 #include "input.h"
 #include "ge007_icon.h"
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+/* macOS proper (not iOS): CGL swap interval, D952. */
+#if defined(__APPLE__) && TARGET_OS_OSX
+#define GE_MACOS_CGL 1
 #include <OpenGL/OpenGL.h>   /* D952: CGL swap interval */
 #endif
 #if defined(_WIN32)
@@ -21,6 +26,10 @@
 #endif
 #include <windows.h>   /* D1188: exact refresh (DisplayConfig) */
 #include <SDL_syswm.h>
+#endif
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <SDL_syswm.h>   /* the UIKit view's FBO (gfx_sdl_screen_fbo) */
 #endif
 
 extern "C" void videoRequestQuit(const char *why);   // port/src/video.c (D344)
@@ -43,7 +52,7 @@ static bool vsync_enabled = true;
  * the VSync inside flushBuffer, as SDL2 did on macOS. Must be called with the
  * context current (both callers are: init on the host thread, live config on
  * the render thread). */
-#if defined(__APPLE__)
+#if defined(GE_MACOS_CGL)
 static int s_cglSwapInterval = 0;
 static bool gfx_sdl_apply_swap_interval(int interval) {
     SDL_GL_SetSwapInterval(0);
@@ -254,11 +263,19 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
         maximized_state = true;
     }
 
-#ifdef SDL_WINDOW_ALLOW_HIGHDPI
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iPhone / iPad: always a full-screen landscape view at native resolution. */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
+    flags &= ~(Uint32)SDL_WINDOW_RESIZABLE;
+    fullscreen_state = true;
+#endif
+
+    /* SDL_WINDOW_ALLOW_HIGHDPI is an enum value, not a macro, so the old
+     * #ifdef guard here never compiled the flag in. */
     if (set->allow_hidpi) {
         flags |= SDL_WINDOW_ALLOW_HIGHDPI;
     }
-#endif
 
     // ideally we need 3.0 compat
     // if that doesn't work, try 3.2 core in case we're on mac, 2.1 compat as a last resort
@@ -273,6 +290,10 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
 
     u32 verstart = 1;
     const u32 verend = sizeof(glver) / sizeof(*glver);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iOS has only OpenGL ES: go straight to ES 3.0. */
+    verstart = 4;
+#endif
     const char *verstr = sysArgGetString("--gl-version");
     if (verstr && *verstr) {
         // user override
@@ -320,7 +341,7 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
     }
 
     SDL_GL_MakeCurrent(wnd, ctx);
-#if defined(__APPLE__)
+#if defined(GE_MACOS_CGL)
     gfx_sdl_apply_swap_interval(1);   /* D952 */
 #else
     SDL_GL_SetSwapInterval(1);
@@ -759,6 +780,21 @@ extern "C" int gfx_sdl_get_refresh_rate(void) {
     return SDL_AtomicGet(&s_refresh_hz);
 }
 
+/* iOS: SDL's UIKit view renders into an FBO that it recreates (new GL name)
+ * whenever the view lays out, e.g. the rotation to landscape just after
+ * startup. Return the current one; 0 (the real default framebuffer)
+ * everywhere else. */
+extern "C" unsigned gfx_sdl_screen_fbo(void) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    SDL_SysWMinfo wi;
+    SDL_VERSION(&wi.version);
+    if (wnd && SDL_GetWindowWMInfo(wnd, &wi) && wi.subsystem == SDL_SYSWM_UIKIT) {
+        return (unsigned)wi.info.uikit.framebuffer;
+    }
+#endif
+    return 0;
+}
+
 extern "C" void gfx_sdl_update_cached_size(void) {
     if (wnd) {
         SDL_GL_GetDrawableSize(wnd, &window_width, &window_height);
@@ -822,6 +858,18 @@ static void gfx_sdl_swap_buffers_begin(void) {
     if (gfx_pre_swap_hook) {
         gfx_pre_swap_hook();
     }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    {   /* SDL's UIKit swap presents whatever is bound to GL_RENDERBUFFER and
+         * expects callers to restore the view's colour renderbuffer; fast3d
+         * binds its own (depth/MSAA) ones, which would present black. */
+        extern void gfx_opengl_bind_present_renderbuffer(unsigned rb);
+        SDL_SysWMinfo wi;
+        SDL_VERSION(&wi.version);
+        if (SDL_GetWindowWMInfo(wnd, &wi) && wi.subsystem == SDL_SYSWM_UIKIT) {
+            gfx_opengl_bind_present_renderbuffer((unsigned)wi.info.uikit.colorbuffer);
+        }
+    }
+#endif
     SDL_GL_SwapWindow(wnd);
 }
 
@@ -863,7 +911,7 @@ static void gfx_sdl_set_window_title(const char *title) {
 }
 
 static int gfx_sdl_get_swap_interval(void) {
-#if defined(__APPLE__)
+#if defined(GE_MACOS_CGL)
     return s_cglSwapInterval;   /* D952 */
 #else
     return SDL_GL_GetSwapInterval();
@@ -871,7 +919,7 @@ static int gfx_sdl_get_swap_interval(void) {
 }
 
 static bool gfx_sdl_set_swap_interval(int interval) {
-#if defined(__APPLE__)
+#if defined(GE_MACOS_CGL)
     const bool success = gfx_sdl_apply_swap_interval(interval);   /* D952 */
 #else
     const bool success = SDL_GL_SetSwapInterval(interval) >= 0;

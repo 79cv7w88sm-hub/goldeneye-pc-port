@@ -49,7 +49,11 @@
  * platform.h include): it is included from every TU, asm and C++ alike.
  */
 #ifndef PORT_ADDR_BASE
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+/* iOS / iPadOS (device and Simulator): a much smaller address space than
+ * macOS, so 32 GiB rather than 16 TiB (CMakeLists.txt passes the same). */
+#define PORT_ADDR_BASE 0x7000000000ULL
+#elif defined(__APPLE__) && defined(__aarch64__)
 #define PORT_ADDR_BASE 0x100000000000ULL
 #else
 #define PORT_ADDR_BASE 0

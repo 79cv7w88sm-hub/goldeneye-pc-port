@@ -32,7 +32,7 @@
    * GCC 14 makes the implicit declaration a hard error. */
   extern void abort(void);
   extern void exit(int status);
-  #if defined(PLATFORM_MACOS)
+  #if defined(PLATFORM_DARWIN)
     #include <mach-o/dyld.h> /* _dyld_get_image_header, _NSGetExecutablePath */
   #endif
 #endif
@@ -83,7 +83,7 @@ uintptr_t sysImageBase(void)
 {
 #if defined(PLATFORM_WINDOWS)
     return (uintptr_t)GetModuleHandleW(NULL);
-#elif defined(PLATFORM_MACOS)
+#elif defined(PLATFORM_DARWIN)
     /* The mach_header of the main image == its load address. Unlike Windows
      * there is no fixed base: arm64 is PIE-only (and `-image_base` is ignored),
      * so this is 0x1_0000_0000 + a per-run ASLR slide. M1's image-relative
@@ -101,7 +101,7 @@ uintptr_t sysImageBase(void)
 static void getExeDir(char *buf, size_t buflen)
 {
     buf[0] = 0;
-#if defined(PLATFORM_MACOS)
+#if defined(PLATFORM_DARWIN)
     uint32_t n = (uint32_t)buflen;
     if (_NSGetExecutablePath(buf, &n) == 0) {
         char *slash = strrchr(buf, '/');

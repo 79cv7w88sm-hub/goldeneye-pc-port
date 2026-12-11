@@ -38,6 +38,13 @@
 #include "rommod.h" /* mod-loader M1: --mod <name> */
 #include "dram.h"
 #include "video.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include "macmenu.h"
+#define GE_MAC_MENU 1
+#endif
 #include "audio.h"
 #include "input.h"
 #include "mixer.h"
@@ -198,8 +205,31 @@ void portExtendedMpRosterApply(void)
                  (int)portExtendedMpRoster, (int)portCutContent, (int)num_chars_selectable_mp);
 }
 
+extern int portIsPaused(void);   /* port/src/libultra.c */
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <unistd.h>
+/* iOS: the game resolves data/ (ROM, sidecars, saves, ge007.ini) from the
+ * working directory, which starts at / in an app. Use the app's Documents
+ * folder, where Finder / the Files app put your own ROM. */
+static void portIosUseDocuments(void)
+{
+    const char *home = getenv("HOME");
+    char path[1024];
+    if (!home || !*home) return;
+    snprintf(path, sizeof(path), "%s/Documents", home);
+    mkdir(path, 0755);
+    if (chdir(path) == 0) {
+        mkdir("data", 0755);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    portIosUseDocuments();
+#endif
     sysSetArgs(argc, argv);
 
     if (sysArgCheck("--version")) { portPrintVersion(); return 0; }
@@ -391,6 +421,9 @@ int main(int argc, char **argv)
         sysLogPrintf(LOG_ERROR, "videoInit failed");
         return 1;
     }
+#if defined(GE_MAC_MENU)
+    macMenuInstall();   /* Settings… / Game menu (port/src/macmenu.m) */
+#endif
     audioInit();
     mixerInit();
     inputInit();
@@ -447,7 +480,10 @@ int main(int argc, char **argv)
      *    videoPumpEvents() exits the process on quit. */
     for (;;) {
         videoPumpEvents();
-        sysSleep(8);
+        /* sysSleep is in microseconds: this loop polls almost continuously
+         * while playing. While the game is paused (window inactive) nothing
+         * needs that, so poll at ~20 Hz instead of burning a core. */
+        sysSleep(portIsPaused() ? 50000 : 8);
     }
 
     /* Unreachable in practice; clean up if we ever get here. */

@@ -403,6 +403,16 @@ float portCrosshairHealthRatio(void)
 static int padTriggerPct;               /* defined (with its default) further down */
 static u32 padActPrev[MAX_PADS];        /* D469: per-slot previous action-held bitset (edges track through menus too) */
 static int padSelectPrev[MAX_PADS];     /* Select (BACK) edge per pad (D472: was one shared flag) */
+static int padCapturePrev[MAX_PADS];    /* Capture-button edge, per pad */
+
+/* Select (BACK) or the Home/Guide button: both toggle the F10 options
+ * overlay. The game never reads either, so nothing is withheld. Home is the
+ * natural "settings" button on a Nintendo pad. */
+static int padMenuButtonHeld(SDL_GameController *pad)
+{
+    return SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK) ||
+           SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_GUIDE);
+}
 static int s_ovOwner = -1;              /* D472: pad that opened the F10 overlay (-1 = keyboard/none) */
 
 /* D472: the pad that drives the F10 overlay: the opener while it is attached,
@@ -482,7 +492,9 @@ static const struct { const char *key; const char *label; const char *def; } kPa
  * Defaults follow the Nintendo Switch Online N64 convention. The right stick
  * stays digital C-buttons (fixed, in addition to any C source bound here). */
 enum { NB_A, NB_B, NB_Z, NB_R, NB_L, NB_CU, NB_CD, NB_CL, NB_CR, NB_START,
-       NB_DU, NB_DD, NB_DL, NB_DR, NB_COUNT };
+       NB_DU, NB_DD, NB_DL, NB_DR, NB_KNEEL, NB_COUNT };
+enum { PADFAM_XBOX = 0, PADFAM_PS = 1, PADFAM_NINTENDO = 2 };
+static u8 padFamily[MAX_PADS];
 static const struct { const char *key; const char *def; unsigned bit; } kN64Btn[NB_COUNT] = {
     [NB_A]     = { "A",      "a",                        GE_CONT_A },
     [NB_B]     = { "B",      "x",                        GE_CONT_B },
@@ -498,6 +510,15 @@ static const struct { const char *key; const char *def; unsigned bit; } kN64Btn[
     [NB_DD]    = { "DDown",  "dpdown",                   GE_CONT_DOWN },
     [NB_DL]    = { "DLeft",  "dpleft",                   GE_CONT_LEFT },
     [NB_DR]    = { "DRight", "dpright",                  GE_CONT_RIGHT },
+    /* Not an N64 button: the port's stance toggle (the Modern crouch), so a
+     * modern pad can kneel without holding R + C-down. */
+    [NB_KNEEL] = { "Kneel",  "y",                        0 },
+};
+/* Nintendo pads (Switch Pro, Joy-Con) are read by their printed letters, so
+ * N64 B sits on the B button instead of the Xbox-position X. Applied only
+ * while a seat's binding is still the generic default. */
+static const char *const kN64BtnNintendo[NB_COUNT] = {
+    [NB_B] = "b",
 };
 typedef struct { u32 mask[PA_COUNT]; u32 n64[NB_COUNT]; } PadBinds;
 typedef struct { PadBinds seat[MAX_PADS]; } PadTable;
@@ -508,7 +529,7 @@ static int  padPreset[MAX_PADS] = {0};           /* D518: per-seat (Input.PadPre
  * 0 = legacy 1.1/HONEY + D166 digital pulse.
  * (D498: declared here so the stick-style helpers below can read it.) */
 static int naturalPitchMode = 1;                 /* Input.NaturalPitch */
-static int controlScheme = 0;                    /* D513 Input.ControlScheme: 0 Modern (port forces the style), 1 OG (the game's own selection is honoured) */
+static int controlScheme = 1;                    /* D513 Input.ControlScheme: 0 Modern (port forces the style), 1 OG (the game's own selection is honoured; default, so the game's 1.1 Honey layout applies) */
 /* D513 accessor (#145): watchsettings.c gates D564's pin of the game's own
  * "Look up/down" value on this: in the Modern scheme the port's Invert
  * look rows own the inversion; in Original the game's watch setting is
@@ -525,6 +546,7 @@ static char padStrKey[MAX_PADS][PA_COUNT][40];
 static char n64Str[MAX_PADS][NB_COUNT][32];      /* D643 Input.N64Pad[N].<Button> */
 static char n64StrKey[MAX_PADS][NB_COUNT][40];
 static int n64StickFeel = 1;                     /* D643 Input.N64StickFeel (Original only): 1 accurate, 0 the Modern deadzone/rescale */
+static int n64StickResponse = 50;                /* Input.N64StickResponse (Original): 0 linear .. 100 cubic; softens small deflections, full tilt unchanged */
 static PadTable padTabBuf[2];
 static void *padTabPub;                         /* published PadTable*; pointer-sized/aligned for SDL_Atomic{Get,Set}Ptr (D599) */
 static unsigned padTabSig = 0;
@@ -568,7 +590,12 @@ static void padBuildBinds(PadBinds *b, int seat, int custom, int *bad)
 static void padBuildN64(PadBinds *b, int seat, int *bad)
 {
     for (int a = 0; a < PA_COUNT; a++) b->mask[a] = 0;
-    for (int n = 0; n < NB_COUNT; n++) b->n64[n] = padParseMask(n64Str[seat][n], bad);
+    for (int n = 0; n < NB_COUNT; n++) {
+        const char *s = n64Str[seat][n];
+        if (padFamily[seat] == PADFAM_NINTENDO && kN64BtnNintendo[n] && strcmp(s, kN64Btn[n].def) == 0)
+            s = kN64BtnNintendo[n];
+        b->n64[n] = padParseMask(s, bad);
+    }
     if (!b->n64[NB_START]) b->n64[NB_START] = padParseMask(kN64Btn[NB_START].def, NULL);
     if (!b->n64[NB_A] && !b->n64[NB_B]) {
         b->n64[NB_A] = padParseMask(kN64Btn[NB_A].def, NULL);
@@ -624,9 +651,11 @@ static unsigned padComputeSig(void)
     unsigned h = 2166136261u;
     h = (h ^ (unsigned)controlScheme) * 16777619u;   /* D643 */
     if (controlScheme)
-        for (int s = 0; s < MAX_PADS; s++)
+        for (int s = 0; s < MAX_PADS; s++) {
+            h = (h ^ padFamily[s]) * 16777619u;   /* Nintendo letter defaults */
             for (int n = 0; n < NB_COUNT; n++)
                 for (const char *p = n64Str[s][n]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+        }
     for (int s = 0; s < MAX_PADS; s++) {
         h ^= (unsigned)padPreset[s] * 16777619u;
         if (padPresetCustom(s)) anyCustom = 1;
@@ -704,7 +733,7 @@ static void padMapPure(const PadBinds *b, u32 raw, u32 actPrev, unsigned buttonI
         for (int n = 0; n < NB_COUNT; n++)
             if (raw & b->n64[n]) button |= kN64Btn[n].bit;
         o->button = button;
-        o->crouch = 0;
+        o->crouch = c->facePlayable && (raw & b->n64[NB_KNEEL]) != 0;   /* toggled by crouchMode below */
         o->gadgetEdge = 0;
         o->actHeld = 0;
         return;
@@ -812,8 +841,7 @@ static int padRumbleOn[MAX_PADS];
  * also Steam Deck / unknown), 1 = PlayStation, 2 = Nintendo. SDL's default
  * GAMECONTROLLER_USE_BUTTON_LABELS=1 means BUTTON_A is the button printed
  * "A" on a Nintendo pad, so only shoulders/triggers/Back/Start differ there. */
-enum { PADFAM_XBOX = 0, PADFAM_PS = 1, PADFAM_NINTENDO = 2 };
-static u8 padFamily[MAX_PADS];
+
 
 static void padDetectFamily(int seat)
 {
@@ -1954,7 +1982,13 @@ static int scaleAxis(int v, int dz);
 static int scaleAxisN64(int v)
 {
     if (v > -N64_STICK_DZ && v < N64_STICK_DZ) return 0;
-    int out = (int)((long)v * STICK_MAX / 32767);
+    /* Modern pads (Switch Pro, Xbox) have a much shorter throw than the N64
+     * stick, so a linear map turns twitchy. Blend in a cubic: full tilt still
+     * reaches STICK_MAX, but small and mid deflections are gentler. */
+    double t = (double)v / 32767.0;
+    const double k = n64StickResponse / 100.0;
+    t = t * (1.0 - k) + t * t * t * k;
+    int out = (int)(t * STICK_MAX + (t < 0 ? -0.5 : 0.5));
     if (out >  STICK_MAX) out =  STICK_MAX;
     if (out < -STICK_MAX) out = -STICK_MAX;
     return out;
@@ -2500,7 +2534,7 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
             int own = inputOverlayOwnerPad();
             int closeNow = 0;
             for (int i = 0; i < MAX_PADS; i++) {
-                int selNow = pads[i] ? SDL_GameControllerGetButton(pads[i], SDL_CONTROLLER_BUTTON_BACK) : 0;
+                int selNow = pads[i] ? padMenuButtonHeld(pads[i]) : 0;
                 if (i == own && selNow && !padSelectPrev[i]) closeNow = 1;
                 padSelectPrev[i] = selNow;
             }
@@ -3236,13 +3270,24 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
          * equivalent of the F10 key for controller-only machines (Steam
          * Deck). The game never reads BACK, so nothing is withheld. */
         {
-            int selNow = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK);
+            int selNow = padMenuButtonHeld(pad);
             /* D472: only opens here (closing is the owner's, in the overlay path) */
             if (selNow && !padSelectPrev[idx] && !optionsOverlayIsOpen()) {
                 s_ovOwner = idx;
                 optionsOverlayToggle();
             }
             padSelectPrev[idx] = selNow;
+        }
+
+        /* Capture (MISC1: Switch Capture, Xbox Share, PS5 mic) saves a PNG
+         * screenshot, like on a console; a short rumble confirms it. */
+        {
+            int capNow = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_MISC1);
+            if (capNow && !padCapturePrev[idx]) {
+                videoRequestScreenshot();
+                SDL_GameControllerRumble(pad, 0x4000, 0x4000, 90);
+            }
+            padCapturePrev[idx] = capNow;
         }
     }
 
@@ -3535,6 +3580,11 @@ const char *inputPadSourceFamilyName(int seat, const char *src)
     for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++)
         if (!strcmp(src, t[k].src)) return fam == PADFAM_PS ? t[k].ps : t[k].nin;
     return NULL;
+}
+
+int inputPadConnected(int seat)
+{
+    return seat >= 0 && seat < MAX_PADS && pads[seat] != NULL;
 }
 
 int inputPadButton(int idx, SDL_GameControllerButton b)
@@ -4945,6 +4995,7 @@ PD_CONSTRUCTOR static void inputConfigInit(void)
             configRegisterString(n64StrKey[seat][n], n64Str[seat][n], sizeof(n64Str[seat][n]));
         }
     configRegisterInt("Input.N64StickFeel", &n64StickFeel, 0, 1);
+    configRegisterInt("Input.N64StickResponse", &n64StickResponse, 0, 100);
     configRegisterInt("Input.MPMode", &mpInputMode, 0, 2);   /* D416: 0 Auto, 1 PadsOnly, 2 KbmP1 */
     configRegisterInt("Input.MouseEnabled", &mouseEnabled, 0, 1);
     configRegisterInt("Input.CrosshairCursor", &cfgCrosshairCursor, 0, 1);   /* D555 */
