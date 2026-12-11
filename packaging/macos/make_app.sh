@@ -29,7 +29,11 @@ BUNDLE="$(dirname "$(find "$STAGE" -name ge007.aarch64 -type f | head -1)")"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUNDLE/ge007.aarch64" "$BUNDLE"/*.dylib "$APP/Contents/MacOS/"
-cp "$ROOT/packaging/macos/GoldenEye.icns" "$APP/Contents/Resources/"
+# Your own icon art (packaging/make_icons.sh -> packaging/local/, git-ignored)
+# if you made one; otherwise the original reticle.
+ICNS="$ROOT/packaging/local/icons/mac/GoldenEye.icns"
+[ -f "$ICNS" ] || ICNS="$ROOT/packaging/macos/GoldenEye.icns"
+cp "$ICNS" "$APP/Contents/Resources/GoldenEye.icns"
 
 cat > "$APP/Contents/MacOS/GoldenEye" <<'LAUNCH'
 #!/bin/bash

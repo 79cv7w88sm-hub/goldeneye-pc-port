@@ -993,6 +993,12 @@ if(IOS)
     MACOSX_BUNDLE_EXECUTABLE_NAME "GoldenEye"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${GE007_VERSION}"
     MACOSX_BUNDLE_BUNDLE_VERSION "1")
+  # Home-screen icon from your own art, if packaging/make_icons.sh made one
+  # (packaging/local/ is git-ignored). Copied every build so it can change.
+  set(GE_IOS_ICON_DIR "${CMAKE_SOURCE_DIR}/packaging/local/icons/ios")
+  add_custom_command(TARGET ge007 POST_BUILD
+    COMMAND /bin/sh -c "[ -d '${GE_IOS_ICON_DIR}' ] && cp '${GE_IOS_ICON_DIR}'/AppIcon*.png \"$<TARGET_BUNDLE_DIR:ge007>/\" || true"
+    VERBATIM)
 endif()
 if(WIN32)
   set_target_properties(ge007 PROPERTIES WIN32_EXECUTABLE TRUE)
