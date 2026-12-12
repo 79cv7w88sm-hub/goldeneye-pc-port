@@ -45,6 +45,9 @@
 #include "macmenu.h"
 #define GE_MAC_MENU 1
 #endif
+#if defined(__APPLE__)
+#include "airplay.h"
+#endif
 #include "audio.h"
 #include "input.h"
 #include "mixer.h"
@@ -423,6 +426,8 @@ int main(int argc, char **argv)
     }
 #if defined(GE_MAC_MENU)
     macMenuInstall();   /* Settings… / Game menu (port/src/macmenu.m) */
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    airplayInstallMenu();   /* iPad menu bar: Game > Screen Mirroring… (port/src/airplay_ios.m) */
 #endif
     audioInit();
     mixerInit();

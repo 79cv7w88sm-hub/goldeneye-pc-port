@@ -59,6 +59,10 @@ extern MENU current_menu;
 #include "lv.h"
 #include "bondtypes.h"   /* sImageTableEntry (D555 crosshair pointer: typed field reads) */
 #include "file.h"   /* save_data (D356 reset probe: second-file isolation) */
+#if defined(__APPLE__)
+#include "airplay.h"
+#include "cloudsave.h"
+#endif
 #include "optionsoverlay.h"
 #include "hudaspect.h"   /* D335b/D472: PORT_HUD_ASPECT */
 #include "watchsettings.h"
@@ -259,6 +263,12 @@ static struct Row rows[] = {
     { .key="Video.Fullscreen", .label="Fullscreen", .kind=ROW_TOGGLE, .step=1, .names=kOnOff },
     { .key="Video.FullscreenMode", .label="Fullscreen mode", .kind=ROW_ENUM, .step=1, .names=kFullscreenMode, .shownWhen="Video.Fullscreen", .shownValue=1 },   /* D511 */
     { .key="__CenterWindow", .label="Center window", .kind=ROW_ACTION, .shownWhen="Video.Fullscreen", .shownValue=0 },   /* D511: windowed only */
+#if defined(__APPLE__)
+    { .key="__AirPlay", .label="Screen mirroring", .kind=ROW_ACTION },   /* airplay.h */
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    { .key="__ICloudSaves", .label="iCloud saves", .kind=ROW_ACTION },   /* cloudsave.h */
+#endif
     { .key="__Resolution", .label="Resolution", .kind=ROW_RES },
     /* D447: Original letter/pillarboxes to the console aspect (4:3, or 16:9 while
      * the watch-menu Ratio is 16:9); Window fills the window. */
@@ -1949,6 +1959,18 @@ static void rowAdjust(struct Row *r, int dir)
             if (dir > 0) inputGyroCalibrate();
             break;
         }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        if (!strcmp(r->key, "__ICloudSaves")) {
+            if (dir > 0) { cloudSaveChooseFolder(); optionsOverlayToggle(); }
+            break;
+        }
+#endif
+#if defined(__APPLE__)
+        if (!strcmp(r->key, "__AirPlay")) {
+            if (dir > 0) { airplayOpen(); optionsOverlayToggle(); }   /* close the menu so the how-to / Settings is in view */
+            break;
+        }
+#endif
         if (!strcmp(r->key, "__CenterWindow")) {   /* D511: host thread does the SDL call */
             if (dir > 0) videoRequestCenterWindow();
             break;
@@ -4370,6 +4392,12 @@ int optionsRowIsShown(int i)
  * resolution, VSync, anti-aliasing, volumes and sensitivities carry no tip). */
 static const struct { const char *key, *help; } kRowHelp[] = {
     { "__DisplayMode", "Modern, original or custom graphics presets." },
+#if defined(__APPLE__)
+    { "__AirPlay", "Mirror the game to an Apple TV or AirPlay TV." },
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    { "__ICloudSaves", "Sync your save with iCloud Drive/GoldenEye, shared with the Mac." },
+#endif
     { "Video.FpsCap", "Auto matches your display. Above 60 adds blended in-between frames. The game still runs at 60." },   /* D578 */
     { "Video.AspectMode", "Fill window fits the picture to the whole window." },   /* D560: shown only while Fill window is selected (optionsRowHelp) */
     { "Video.CrosshairHide", "When off, the crosshair stays hidden, even with Sight on screen." },

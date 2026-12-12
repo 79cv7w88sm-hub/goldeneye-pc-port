@@ -1602,6 +1602,9 @@ s32 osContReset(OSMesgQueue *mq, OSContStatus *status)
  * save_data slots from block 4). Backed by $S/ge007.eep, loaded lazily on
  * first access and rewritten on every write. Pattern mirrors the PD port
  * (pd_port/port/src/libultra.c). */
+#if defined(__APPLE__)
+#include "cloudsave.h"
+#endif
 #define GE_EEP_BLOCKS  EEP16K_MAXBLOCKS          /* 256 */
 #define GE_EEP_SIZE    (GE_EEP_BLOCKS * 8)       /* 2048 bytes */
 #define GE_EEP_PATH    "$S/ge007.eep"
@@ -1618,6 +1621,10 @@ static void geEepromLoad(void)
      * save in place (port/src/eepimport.c). Runs before fopen so the load
      * below sees the converted bytes; no-op for a port-format save. */
     extern int geEepImportEmulatorSave(const char *path); /* port/src/eepimport.c (D514) */
+#if defined(__APPLE__)
+    /* iCloud Drive: take a newer copy from another device first (cloudsave.h). */
+    cloudSaveSyncIn(path);
+#endif
     geEepImportEmulatorSave(path);
     FILE *fp = fopen(path, "rb");
     if (fp) {
@@ -1637,6 +1644,9 @@ static void geEepromStore(void)
     if (fp) {
         fwrite(s_eeprom, 1, GE_EEP_SIZE, fp);
         fclose(fp);
+#if defined(__APPLE__)
+        cloudSavePush(path);   /* copy up to iCloud Drive in the background */
+#endif
     } else {
         sysLogPrintf(LOG_ERROR, "eeprom: cannot write %s", path);
     }

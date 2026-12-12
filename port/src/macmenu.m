@@ -5,6 +5,7 @@
  *   App menu:  Settings… (⌘,)          -> F10 options overlay (SDL's own
  *                                         Preferences item, retargeted)
  *   Game menu: Take Screenshot (⇧⌘S)  -> PNG in ~/Pictures/GoldenEye
+ *              Screen Mirroring…            -> System Settings > Displays
  *              Enter/Exit Full Screen (⌘F) -> the port's own fullscreen
  *                 request, so Video.Fullscreen stays in sync; with SDL's
  *                 default Spaces hint that is native macOS fullscreen.
@@ -14,6 +15,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "macmenu.h"
+#include "airplay.h"
 
 extern void optionsOverlayToggle(void);      /* port/src/optionsoverlay.c */
 extern void videoRequestScreenshot(void);    /* port/src/video.c */
@@ -37,6 +39,11 @@ static BOOL geWindowIsFullscreen(void)
 - (void)takeScreenshot:(id)sender
 {
     videoRequestScreenshot();
+}
+
+- (void)airPlayToTV:(id)sender
+{
+    airplayOpen();
 }
 
 - (void)toggleGameFullScreen:(id)sender
@@ -100,6 +107,7 @@ void macMenuInstall(void)
         NSMenu *gameMenu = [[NSMenu alloc] initWithTitle:@"Game"];
         [gameMenu addItem:geMenuItem(@"Take Screenshot", @selector(takeScreenshot:), @"s",
                                      NSEventModifierFlagCommand | NSEventModifierFlagShift)];
+        [gameMenu addItem:geMenuItem(@"Screen Mirroring…", @selector(airPlayToTV:), @"", 0)];
         [gameMenu addItem:[NSMenuItem separatorItem]];
         [gameMenu addItem:geMenuItem(@"Enter Full Screen", @selector(toggleGameFullScreen:), @"f",
                                      NSEventModifierFlagCommand)];
@@ -108,3 +116,20 @@ void macMenuInstall(void)
         [mainMenu insertItem:gameItem atIndex:1];
     }
 }
+
+/* "Screen Mirroring" on the Mac (see airplay.h): apps cannot start AirPlay
+ * mirroring, so open System Settings > Displays, whose + menu lists the
+ * AirPlay displays (mirror or extend). Control Center's Screen Mirroring
+ * does the same. */
+void airplayOpen(void)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Displays-Settings.extension"];
+        if (![[NSWorkspace sharedWorkspace] openURL:u]) {
+            [[NSWorkspace sharedWorkspace] openURL:
+                [NSURL fileURLWithPath:@"/System/Library/PreferencePanes/Displays.prefPane"]];
+        }
+    });
+}
+
+void airplayInstallMenu(void) {}

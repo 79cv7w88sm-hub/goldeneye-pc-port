@@ -605,7 +605,7 @@ if(NOT EXTRA_LIBRARIES)
       "-framework CoreGraphics" "-framework CoreAudio" "-framework AudioToolbox"
       "-framework AVFoundation" "-framework CoreMotion" "-framework GameController"
       "-framework CoreHaptics" "-framework CoreBluetooth" "-framework Metal"
-      "-framework CoreFoundation")
+      "-framework CoreFoundation" "-framework UniformTypeIdentifiers")
   elseif(APPLE)
     set(EXTRA_LIBRARIES stdc++ m pthread)
   else()
@@ -968,9 +968,30 @@ if(APPLE AND NOT IOS)
             -I "${CMAKE_SOURCE_DIR}/port/include"
             -c "${CMAKE_SOURCE_DIR}/port/src/macmenu.m" -o "${_MACMENU_OBJ}"
     DEPENDS "${CMAKE_SOURCE_DIR}/port/src/macmenu.m" "${CMAKE_SOURCE_DIR}/port/include/macmenu.h"
+            "${CMAKE_SOURCE_DIR}/port/include/airplay.h"
     COMMENT "Compiling macmenu.m with Apple clang")
   set_source_files_properties("${_MACMENU_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
   list(APPEND SRC "${_MACMENU_OBJ}")
+  # iCloud Drive save sync (port/src/cloudsave_apple.m), same way.
+  set(_CLOUDSAVE_OBJ "${CMAKE_BINARY_DIR}/cloudsave_apple.o")
+  add_custom_command(
+    OUTPUT "${_CLOUDSAVE_OBJ}"
+    COMMAND xcrun clang -x objective-c -fobjc-arc -arch ${_MACMENU_ARCH}
+            -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -O2
+            -I "${CMAKE_SOURCE_DIR}/port/include"
+            -c "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m" -o "${_CLOUDSAVE_OBJ}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m" "${CMAKE_SOURCE_DIR}/port/include/cloudsave.h"
+    COMMENT "Compiling cloudsave_apple.m with Apple clang")
+  set_source_files_properties("${_CLOUDSAVE_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  list(APPEND SRC "${_CLOUDSAVE_OBJ}")
+endif()
+
+# iPhone / iPad: AirPlay help and the iPad menu bar (Objective-C, Apple clang).
+if(IOS)
+  enable_language(OBJC)
+  list(APPEND SRC "${CMAKE_SOURCE_DIR}/port/src/airplay_ios.m" "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m")
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/port/src/airplay_ios.m" "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m"
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 
 add_executable(ge007 ${SRC})
