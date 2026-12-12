@@ -213,3 +213,9 @@ docs/media/*.mp4
 demos/
 demobatch/
 levelbench/
+
+# iOS SDL build (packaging/ios/build_sdl.sh)
+deps-ios/
+
+# Your own icon art (packaging/make_icons.sh); never committed
+packaging/local/

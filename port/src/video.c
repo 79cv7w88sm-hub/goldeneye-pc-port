@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "port_math.h"   /* real system math (the game include/math.h shadows <math.h>) */
 
 /* Prevent GCC's implicit declaration warning */
@@ -651,10 +655,25 @@ f32 portRoomPoolScale(void)
     return scale;
 }
 
+/* Game.Inactive: what happens while the window is inactive (another app has
+ * focus, or it is minimized). 0 = keep running, 1 = pause and mute (default),
+ * 2 = mute only. */
+static int cfgInactive = 1;
+extern void portSetPaused(int on);   /* port/src/libultra.c */
+
+/* Focus lost/gained: apply Game.Inactive. Always releases on regain, so a
+ * setting changed while inactive can never leave the game stuck paused. */
+static void videoSetInactive(int inactive)
+{
+    portSetPaused(inactive && cfgInactive == 1);
+    audioSetInactiveMute(inactive && cfgInactive != 0);
+}
+
 PD_CONSTRUCTOR static void videoConfigInit(void)
 {
     configRegisterFloat("Game.ScreenShakeIntensity", &portScreenShakeScale, 0.0f, 10.0f);
     configRegisterInt("Game.SkipIntro", &portSkipIntro, 0, 1);
+    configRegisterInt("Game.Inactive", &cfgInactive, 0, 2);
     configRegisterInt("Game.NoHitFlash", &portNoHitFlash, 0, 1);
     configRegisterInt("Game.NoKnockback", &portNoKnockback, 0, 1);        /* D629 */
     configRegisterInt("Game.NoBondKnockback", &portNoBondKnockback, 0, 1); /* D1207 */
@@ -1509,10 +1528,18 @@ int videoInit(void)
             .fullscreen_is_exclusive = cfgFullscreenMode != 0,
             .maximized = !forceWindowed && cfgWinMax != 0,
             .centered = !havePos,
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            .allow_hidpi = true,    /* iOS: render at the screen's real pixels, not points */
+#else
             .allow_hidpi = false,
+#endif
         },
     };
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iOS is played with a game controller; a stray touch must not act as a mouse. */
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
     gfx_init(&set);
     videoMigrateDefaults();       /* D546: before D482, which compares against the new defaults */
     videoApplyLowEndDefaults();   /* D482: needs GL_RENDERER; before the first frame */
@@ -1580,6 +1607,13 @@ static SDL_atomic_t s_quitReq;
 static SDL_atomic_t s_inFrame;
 static SDL_atomic_t s_parked;
 static int s_quitFrame = -1;   /* GE_QUITFRAME: harness self-quit, -1 = unread */
+
+/* F12 / a pad's Capture button / the macOS menu: save the next frame as a
+ * PNG. Safe from any thread (the render thread picks it up). */
+void videoRequestScreenshot(void)
+{
+    screenshotReq = 1;
+}
 
 void videoRequestQuit(const char *why)
 {
@@ -1882,9 +1916,11 @@ void videoPumpEvents(void)
             } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 inputSetMouseGrab(0);   /* free the cursor when alt-tabbed away */
                 portPresentFocusChanged(0);   /* D974: re-measure present pacing */
+                videoSetInactive(1);
             } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 inputSetMouseGrab(1);
                 portPresentFocusChanged(1);   /* D974: + re-assert the D961 timer/power state */
+                videoSetInactive(0);
             }
             break;
         default:
@@ -2013,6 +2049,35 @@ static void videoPreSwapCapture(void)
                                                        (uint32_t)gfx_current_window_dimensions.height, path));
             return;
         }
+#if defined(__APPLE__)
+        /* macOS: ~/Pictures/GoldenEye/GoldenEye <date> at <time>.png, where
+         * Mac screenshots are expected. */
+        const char *home = getenv("HOME");
+        if (home && *home) {
+            char dir[200], stamp[64];
+            time_t t = time(NULL);
+            struct tm tmv;
+            localtime_r(&t, &tmv);
+            strftime(stamp, sizeof(stamp), "%Y-%m-%d at %H.%M.%S", &tmv);
+#if TARGET_OS_IPHONE
+            /* iOS: the app's Documents folder (visible in the Files app). */
+            snprintf(dir, sizeof(dir), "%s/Documents/Screenshots", home);
+            GE_MKDIR(dir);
+#else
+            snprintf(dir, sizeof(dir), "%s/Pictures", home);
+            GE_MKDIR(dir);
+            snprintf(dir, sizeof(dir), "%s/Pictures/GoldenEye", home);
+            GE_MKDIR(dir);
+#endif
+            snprintf(path, sizeof(path), "%s/GoldenEye %s.png", dir, stamp);
+            for (int i = 2; i < 100; i++) {   /* two shots in one second */
+                FILE *probe = fopen(path, "rb");
+                if (!probe) break;
+                fclose(probe);
+                snprintf(path, sizeof(path), "%s/GoldenEye %s (%d).png", dir, stamp, i);
+            }
+        } else
+#endif
         for (;;) {
             FILE *probe;
             snprintf(path, sizeof(path), "screenshots/shot_%03d.png", shotNum++);

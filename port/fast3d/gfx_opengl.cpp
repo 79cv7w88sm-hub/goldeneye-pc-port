@@ -62,6 +62,13 @@ static bool current_depth_mask;
 static uint32_t frame_count;
 
 static std::vector<Framebuffer> framebuffers;
+/* The on-screen framebuffer. 0 everywhere except iOS, where SDL's UIKit view
+ * renders into an FBO of its own (read in gfx_opengl_init, right after the
+ * context is made current). */
+static GLuint s_default_fbo = 0;
+/* Reading the on-screen image: GL_BACK for a real default framebuffer, the
+ * colour attachment when "the screen" is an FBO (iOS; ES rejects GL_BACK). */
+#define SCREEN_READ_BUFFER ((GLenum)(s_default_fbo ? GL_COLOR_ATTACHMENT0 : GL_BACK))
 static size_t current_framebuffer;
 static float current_noise_scale;
 static int current_anisotropy_level = 4;   /* B1: sane default (0 was invalid for GL_TEXTURE_MAX_ANISOTROPY) */
@@ -1356,6 +1363,13 @@ static void gfx_opengl_init(void) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     framebuffers.resize(1); // for the default screen buffer
+    {
+        GLint cur = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &cur);
+        s_default_fbo = (GLuint)cur;   /* 0 on desktop GL; SDL's view FBO on iOS */
+        framebuffers[0].fbo = s_default_fbo;
+        if (s_default_fbo) sysLogPrintf(LOG_NOTE, "GL: on-screen framebuffer is FBO %u", (unsigned)s_default_fbo);
+    }
 }
 
 static void gfx_opengl_on_resize(void) {
@@ -1377,8 +1391,25 @@ extern "C" void gfx_opengl_frame_count_rewind(void) {
     frame_count--;
 }
 
+extern "C" unsigned gfx_sdl_screen_fbo(void);   /* gfx_sdl2.cpp */
+
+/* iOS present: rebind the view's colour renderbuffer (see gfx_sdl2.cpp). */
+void gfx_opengl_bind_present_renderbuffer(unsigned rb) {
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
+}
+
 static void gfx_opengl_start_frame(void) {
     frame_count++;
+    {   /* iOS: follow SDL's view FBO if it was recreated (no-op elsewhere). */
+        const GLuint scr = (GLuint)gfx_sdl_screen_fbo();
+        if (scr != s_default_fbo && (scr != 0 || s_default_fbo != 0)) {
+            if (scr) {
+                sysLogPrintf(LOG_NOTE, "GL: on-screen framebuffer is now FBO %u", (unsigned)scr);
+                s_default_fbo = scr;
+                if (!framebuffers.empty()) framebuffers[0].fbo = scr;
+            }
+        }
+    }
     if (s_gpuq_on < 0) {
         s_gpuq_on = getenv("GE_PERFSTAT") != NULL && glGenQueries != NULL &&
                     glGetQueryObjectui64v != NULL && glBeginQuery != NULL;
@@ -1531,8 +1562,8 @@ static bool gfx_opengl_dump_window_fbo(uint32_t width, uint32_t height, uint8_t*
     GLuint fbo = gfx_opengl_capture_fbo(width, height);
     if (!fbo) return false;
     while (glGetError()) { /* drain */ }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    glReadBuffer(GL_BACK);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, s_default_fbo);
+    glReadBuffer(SCREEN_READ_BUFFER);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
     glBlitFramebuffer(0, 0, (GLsizei)width, (GLsizei)height, 0, 0, (GLsizei)width, (GLsizei)height,
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -1546,7 +1577,7 @@ static bool gfx_opengl_dump_window_fbo(uint32_t width, uint32_t height, uint8_t*
     }
     bool ok = gfx_opengl_read_attempt(fbo, GL_COLOR_ATTACHMENT0, "read capture FBO (window copy)",
                                       width, height, pixels);
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? 0 : framebuffers[current_framebuffer].fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? s_default_fbo : framebuffers[current_framebuffer].fbo);
     return ok;
 }
 
@@ -1583,7 +1614,7 @@ static bool gfx_opengl_dump_gamefb(uint32_t width, uint32_t height, uint8_t* pix
         }
     }
     bool ok = gfx_opengl_read_attempt(fbo, GL_COLOR_ATTACHMENT0, "read capture-resolve FBO (game MSAA)", width, height, pixels);
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? 0 : framebuffers[current_framebuffer].fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? s_default_fbo : framebuffers[current_framebuffer].fbo);
     return ok;
 }
 
@@ -1608,15 +1639,15 @@ extern "C" bool gfx_opengl_dump_bound_fbo(uint32_t width, uint32_t height, const
         int norder = 0;
         if (!strcmp(want, "none"))          order[norder++] = { GL_NONE,        "read default GL_NONE",        "none" };
         else if (!strcmp(want, "front"))    order[norder++] = { GL_FRONT_LEFT,  "read default GL_FRONT_LEFT",  "front" };
-        else                                order[norder++] = { GL_BACK,        "read default GL_BACK",        "back" };
-        order[norder++] = { GL_BACK,       "fallback GL_BACK",       "back" };
+        else                                order[norder++] = { SCREEN_READ_BUFFER, "read default GL_BACK",        "back" };
+        order[norder++] = { SCREEN_READ_BUFFER, "fallback GL_BACK",       "back" };
         order[norder++] = { GL_FRONT_LEFT, "fallback GL_FRONT_LEFT", "front" };
         for (int i = 0; i < norder && !ok; i++) {
             bool dup = false;
             for (int k = 0; k < i; k++)
                 if (order[k].buf == order[i].buf) dup = true;
             if (dup) continue;
-            if ((ok = gfx_opengl_read_attempt(0, order[i].buf, order[i].name, width, height, pixels)))
+            if ((ok = gfx_opengl_read_attempt(s_default_fbo, order[i].buf, order[i].name, width, height, pixels)))
                 src = order[i].src;
         }
         if (!ok && (ok = gfx_opengl_dump_window_fbo(width, height, pixels))) src = "windowfbo";
@@ -1624,8 +1655,8 @@ extern "C" bool gfx_opengl_dump_bound_fbo(uint32_t width, uint32_t height, const
     }
     /* Leave the bindings the way the pre-D1139 code left them (read side bound
      * to the window, GL_BACK), so no later GL call inherits a different state. */
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    glReadBuffer(GL_BACK);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, s_default_fbo);
+    glReadBuffer(SCREEN_READ_BUFFER);
     if (!ok) {
         free(pixels);
         return false;
@@ -1747,8 +1778,8 @@ static uint32_t s_islot_w, s_islot_h;
 static uint32_t s_islot_tw[GFX_INTERP_SLOTS], s_islot_th[GFX_INTERP_SLOTS];   /* D583: per-slot storage size */
 
 static void gfx_opengl_interp_restore_binding(void) {
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? 0 : framebuffers[current_framebuffer].fbo);
-    glReadBuffer(GL_BACK);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? s_default_fbo : framebuffers[current_framebuffer].fbo);
+    glReadBuffer(SCREEN_READ_BUFFER);
     glEnable(GL_SCISSOR_TEST);
 }
 
@@ -1794,8 +1825,8 @@ extern "C" void gfx_opengl_interp_store(int slot, uint32_t width, uint32_t heigh
     s_islot_w = width;
     s_islot_h = height;
     glDisable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    glReadBuffer(GL_BACK);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, s_default_fbo);
+    glReadBuffer(SCREEN_READ_BUFFER);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_islot_fbo[slot]);
     glBlitFramebuffer(0, 0, (GLint)width, (GLint)height, 0, 0, (GLint)width, (GLint)height,
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -1815,7 +1846,7 @@ extern "C" void gfx_opengl_interp_show(int slot) {
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, s_islot_fbo[slot]);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_default_fbo);
     /* The slot's own size: one stored before a window resize can still be pending (D583 ring). */
     /* D957 R22: a slot recorded at the old size is scaled to the current
      * window size (last stored) instead of sitting in a corner of an
@@ -1961,7 +1992,7 @@ bool gfx_opengl_start_draw_to_framebuffer(int fb_id, float noise_scale) {
          * framebuffer (GL name 0), not framebuffers[0].fbo (a generated but
          * attachment-less FBO -> incomplete -> nothing renders on a strict
          * GL implementation like Mesa/llvmpipe). */
-        glBindFramebuffer(GL_FRAMEBUFFER, fb_id == 0 ? 0 : fb.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fb_id == 0 ? s_default_fbo : fb.fbo);
         current_framebuffer = fb_id;
         return true;
     } else {
@@ -2041,7 +2072,7 @@ void gfx_opengl_resolve_msaa_color_buffer(int fb_id_target, int fb_id_source) {
         s_comp_scaled = (fb_src.width != fb_dst.width || fb_src.height != fb_dst.height);
     }
     /* current_framebuffer is an INDEX into framebuffers[], not a GL name; fb 0 is the window's default framebuffer (name 0). */
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? 0 : framebuffers[current_framebuffer].fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? s_default_fbo : framebuffers[current_framebuffer].fbo);
     glEnable(GL_SCISSOR_TEST);
 }
 
@@ -2098,7 +2129,7 @@ void gfx_opengl_copy_framebuffer(int fb_dst, int fb_src, int left, int top, bool
 
     if (fb_src == 0) {
         // GLES does not support GL_FRONT here
-        glReadBuffer((use_back || gl_es) ? GL_BACK : GL_FRONT);
+        glReadBuffer((use_back || gl_es) ? SCREEN_READ_BUFFER : GL_FRONT);
     } else {
         glReadBuffer(GL_COLOR_ATTACHMENT0);
     }
@@ -2114,9 +2145,9 @@ void gfx_opengl_copy_framebuffer(int fb_dst, int fb_src, int left, int top, bool
         s_comp_scaled = ((srcX1 - srcX0) != (dstX1 - dstX0) || (srcY1 - srcY0) != (dstY1 - dstY0));
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? 0 : framebuffers[current_framebuffer].fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer == 0 ? s_default_fbo : framebuffers[current_framebuffer].fbo);
 
-    glReadBuffer(GL_BACK);
+    glReadBuffer(SCREEN_READ_BUFFER);
 
     glEnable(GL_SCISSOR_TEST);
 }

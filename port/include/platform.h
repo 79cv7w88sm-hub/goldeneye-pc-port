@@ -21,6 +21,8 @@
   #else
     #define PLATFORM_MACOS 1
   #endif
+  /* Both Apple platforms: Mach-O, dyld, mach VM, Darwin ucontext. */
+  #define PLATFORM_DARWIN 1
 #elif defined(__linux__)
   #define PLATFORM_LINUX 1
 #else

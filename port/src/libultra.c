@@ -116,9 +116,20 @@ static int s_ffUntil;
 static uint64_t s_ffBaseReal, s_ffBaseVirt;
 static SDL_SpinLock s_ffLock;
 
+/* Auto-pause (focus loss, Game.Inactive): the game clock stands still while
+ * paused and skips every paused interval afterwards. osGetTime/osGetCount
+ * read it, the tick thread posts no VI retrace while paused and timers are
+ * shifted on resume, so the game parks and resumes exactly where it stopped
+ * (no catch-up burst of frames). GE_DETERM ignores it. */
+static volatile int g_portPaused = 0;
+static uint64_t g_pauseStartUs = 0;
+static volatile uint64_t g_pausedTotalUs = 0;
+
 static uint64_t portGameUs(void)
 {
-    const uint64_t r = sysGetMicroseconds();
+    uint64_t r = sysGetMicroseconds();
+    if (g_portPaused) r = g_pauseStartUs;
+    r -= g_pausedTotalUs;
     if (s_ffSpeed == 1.0) return r + (s_ffBaseVirt - s_ffBaseReal);
     SDL_AtomicLock(&s_ffLock);
     if (s_ffSpeed < 0.0) {
@@ -203,6 +214,11 @@ u32 osGetCount(void)
      * state (hang after the first couple of frames). Scale real time to
      * 46.5525 ticks/us (= 775875/16666.67us = 931050/20000us, both regions)
      * and wrap like the 32-bit hardware counter. */
+    if (g_portPaused) {
+        /* waitForNextFrame() busy-spins on this; a frozen clock would pin a
+         * core for as long as the game is paused. */
+        sysSleep(4000);
+    }
     return (u32)(((uint64_t)portGameUs() * 465525ull) / 10000ull);   /* D1196 */
 }
 
@@ -498,9 +514,13 @@ static void *portTickThread(void *arg)
             const double ff = portFastForward();   /* D1196 */
             g_nextTickUs += (int64_t)((double)g_tickIntervalUs / ff) + __atomic_exchange_n(&g_tickNudgeUs, 0, __ATOMIC_RELAXED);   /* D600 */
             if (g_nextTickUs <= now) g_nextTickUs = now + g_tickIntervalUs;
-            portPostVIEvent();
+            if (g_portPaused) {
+                g_lastFrameUs = now;   /* paused, not hung: keep the heartbeat quiet */
+            } else {
+                portPostVIEvent();
+            }
         }
-        portServiceTimers();
+        if (!g_portPaused) portServiceTimers();
         portHeartbeatCheck();
     }
     return NULL;
@@ -1582,6 +1602,9 @@ s32 osContReset(OSMesgQueue *mq, OSContStatus *status)
  * save_data slots from block 4). Backed by $S/ge007.eep, loaded lazily on
  * first access and rewritten on every write. Pattern mirrors the PD port
  * (pd_port/port/src/libultra.c). */
+#if defined(__APPLE__)
+#include "cloudsave.h"
+#endif
 #define GE_EEP_BLOCKS  EEP16K_MAXBLOCKS          /* 256 */
 #define GE_EEP_SIZE    (GE_EEP_BLOCKS * 8)       /* 2048 bytes */
 #define GE_EEP_PATH    "$S/ge007.eep"
@@ -1598,6 +1621,10 @@ static void geEepromLoad(void)
      * save in place (port/src/eepimport.c). Runs before fopen so the load
      * below sees the converted bytes; no-op for a port-format save. */
     extern int geEepImportEmulatorSave(const char *path); /* port/src/eepimport.c (D514) */
+#if defined(__APPLE__)
+    /* iCloud Drive: take a newer copy from another device first (cloudsave.h). */
+    cloudSaveSyncIn(path);
+#endif
     geEepImportEmulatorSave(path);
     FILE *fp = fopen(path, "rb");
     if (fp) {
@@ -1617,6 +1644,9 @@ static void geEepromStore(void)
     if (fp) {
         fwrite(s_eeprom, 1, GE_EEP_SIZE, fp);
         fclose(fp);
+#if defined(__APPLE__)
+        cloudSavePush(path);   /* copy up to iCloud Drive in the background */
+#endif
     } else {
         sysLogPrintf(LOG_ERROR, "eeprom: cannot write %s", path);
     }
@@ -3138,6 +3168,34 @@ int osStopTimer(OSTimer *timer)
     }
     pthread_mutex_unlock(&s_timerLock);
     return rc;
+}
+
+/* Freeze (1) or resume (0) the game: see portGameUs. Host thread. */
+void portSetPaused(int on)
+{
+    if (g_determEnabled) return;
+    uint64_t now = sysGetMicroseconds();
+    if (on && !g_portPaused) {
+        g_pauseStartUs = now;
+        g_portPaused = 1;
+        sysLogPrintf(LOG_INFO, "kernel: game paused (window inactive)");
+    } else if (!on && g_portPaused) {
+        const uint64_t d = now - g_pauseStartUs;
+        int i;
+        /* Timers run on wall time: push every deadline out by the pause. */
+        pthread_mutex_lock(&s_timerLock);
+        for (i = 0; i < PORT_MAX_TIMERS; ++i)
+            if (g_ptimers[i].active) g_ptimers[i].fireUs += d;
+        pthread_mutex_unlock(&s_timerLock);
+        g_pausedTotalUs += d;
+        g_portPaused = 0;
+        sysLogPrintf(LOG_INFO, "kernel: game resumed");
+    }
+}
+
+int portIsPaused(void)
+{
+    return g_portPaused;
 }
 
 static void portServiceTimers(void)

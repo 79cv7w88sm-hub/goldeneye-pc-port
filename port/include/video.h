@@ -59,6 +59,8 @@ void videoPumpEvents(void);
  * then exits. Never call exit() directly for a normal quit: the render thread
  * could be inside the GL driver (the 0x119 bugchecks). */
 void videoRequestQuit(const char *why);
+/* Save the next frame as a PNG (F12, a pad's Capture button, macOS menu). */
+void videoRequestScreenshot(void);
 int  videoQuitRequested(void);
 void videoRenderParkIdle(void);   /* D1214: render worker only; never returns */
 int  videoVSyncOn(void);   /* D600 */

@@ -30,6 +30,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <SDL.h>
 
 #include <PR/ultratypes.h>
@@ -56,6 +59,10 @@ extern MENU current_menu;
 #include "lv.h"
 #include "bondtypes.h"   /* sImageTableEntry (D555 crosshair pointer: typed field reads) */
 #include "file.h"   /* save_data (D356 reset probe: second-file isolation) */
+#if defined(__APPLE__)
+#include "airplay.h"
+#include "cloudsave.h"
+#endif
 #include "optionsoverlay.h"
 #include "hudaspect.h"   /* D335b/D472: PORT_HUD_ASPECT */
 #include "watchsettings.h"
@@ -127,6 +134,7 @@ static const char *const kGyroToggleBtn[] = { "D-pad up", "D-pad down", "D-pad l
 static int displayModeNow(void);   /* defined with the preset helpers below */
 static const char *const kDisplayModeName[3];
 static const char *const kAimRange[]  = { "Extended", "Original", NULL };             /* D338 */
+static const char *const kInactive[]  = { "Keep running", "Pause & mute", "Mute only", NULL };   /* Game.Inactive */
 static const int         kMsaaSeq[]   = { 1, 2, 4, 8, 16 };   /* D443: 16x added */
 #define MSAA_N ((int)(sizeof(kMsaaSeq) / sizeof(kMsaaSeq[0])))
 /* v0.4.0 modern options wave: value names for the new rows (they land
@@ -255,6 +263,12 @@ static struct Row rows[] = {
     { .key="Video.Fullscreen", .label="Fullscreen", .kind=ROW_TOGGLE, .step=1, .names=kOnOff },
     { .key="Video.FullscreenMode", .label="Fullscreen mode", .kind=ROW_ENUM, .step=1, .names=kFullscreenMode, .shownWhen="Video.Fullscreen", .shownValue=1 },   /* D511 */
     { .key="__CenterWindow", .label="Center window", .kind=ROW_ACTION, .shownWhen="Video.Fullscreen", .shownValue=0 },   /* D511: windowed only */
+#if defined(__APPLE__)
+    { .key="__AirPlay", .label="Screen mirroring", .kind=ROW_ACTION },   /* airplay.h */
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    { .key="__ICloudSaves", .label="iCloud saves", .kind=ROW_ACTION },   /* cloudsave.h */
+#endif
     { .key="__Resolution", .label="Resolution", .kind=ROW_RES },
     /* D447: Original letter/pillarboxes to the console aspect (4:3, or 16:9 while
      * the watch-menu Ratio is 16:9); Window fills the window. */
@@ -354,6 +368,8 @@ static struct Row rows[] = {
     /* D516: Original shows the game's own styles (the save's, per seat), not the port presets. */
     { .key="Bond.Control", .label="Layout presets", .kind=ROW_ENUM, .step=1, .names=kOrigStyle,
       .found=1, .uiMax=7, .cfgMax=7, .schemeOnly=2 },
+    { .key="Input.N64StickResponse", .label="Stick response", .kind=ROW_SLIDER, .step=10, .uiMin=0, .uiMax=100,
+      .unit="%", .schemeOnly=2 },
     { .key="Input.Pad.Fire", .label="Fire", .kind=ROW_PADBIND, .shownWhen="Input.PadPreset", .shownValue=3, .schemeOnly=1 },
     { .key="Input.Pad.Aim", .label="Aim", .kind=ROW_PADBIND, .shownWhen="Input.PadPreset", .shownValue=3, .schemeOnly=1 },
     { .key="Input.Pad.Use", .label="Use/back", .kind=ROW_PADBIND, .shownWhen="Input.PadPreset", .shownValue=3, .schemeOnly=1 },
@@ -467,6 +483,8 @@ static struct Row rows[] = {
     /* D216/Game.SkipIntro: D408 -- with it on, a failed/aborted
      * mission skips the post-mission failure dossier (MENU_MISSION_FAILED). */
     { .key="Game.SkipIntro", .label="Skip intro", .kind=ROW_TOGGLE, .step=1, .names=kOnOff },
+    /* Game.Inactive: pause/mute while another app has focus (video.c). */
+    { .key="Game.Inactive", .label="When inactive", .kind=ROW_ENUM, .step=1, .names=kInactive },
     /* D977: the installed mod to play (data/mods/<name>/, tools_pc/modprepare.py).
      * Applies on the next launch: a mod is mapped before the game starts. */
     { .key="__Mod", .label="Mod", .kind=ROW_MOD, .restart=1 },
@@ -1941,6 +1959,18 @@ static void rowAdjust(struct Row *r, int dir)
             if (dir > 0) inputGyroCalibrate();
             break;
         }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        if (!strcmp(r->key, "__ICloudSaves")) {
+            if (dir > 0) { cloudSaveChooseFolder(); optionsOverlayToggle(); }
+            break;
+        }
+#endif
+#if defined(__APPLE__)
+        if (!strcmp(r->key, "__AirPlay")) {
+            if (dir > 0) { airplayOpen(); optionsOverlayToggle(); }   /* close the menu so the how-to / Settings is in view */
+            break;
+        }
+#endif
         if (!strcmp(r->key, "__CenterWindow")) {   /* D511: host thread does the SDL call */
             if (dir > 0) videoRequestCenterWindow();
             break;
@@ -2521,7 +2551,8 @@ static const struct { const char *key; double def; } kResetDefaults[] = {
     { "Input.CrouchMode",        1 },   /* = 1 (toggle; D556) */
     { "Input.MouseSmoothing",    0 },   /* = 0 (raw) */
     { "Input.MouseRawInput",     0 },   /* = 0 (off) */
-    { "Input.ControlScheme",     0 },   /* = 0 (Modern), D513 */
+    { "Input.ControlScheme",     1 },   /* = 1 (Original: the game's own 1.1 Honey by default) */
+    { "Input.N64StickResponse", 50 },   /* = 50 (half linear, half cubic) */
     { "Input.PadPreset",         0 },   /* = 0 (Jinx 1.1), D469 */
     /* GRAPHICS (port/src/video.c initializers) */
     { "Video.MSAA",                 2 },   /* = 2 */
@@ -2549,6 +2580,7 @@ static const struct { const char *key; double def; } kResetDefaults[] = {
     { "Video.CrosshairHealthColor", 0 },   /* = 0 (off, D511) */
     /* GAMEPLAY ini rows (port/src/video.c initializers) */
     { "Game.SkipIntro",   0 },   /* = 0 */
+    { "Game.Inactive",    1 },   /* = 1 (pause & mute) */
     { "Game.CheckUpdates", 0 },  /* = 0 (off, D551) */
     { "Game.MissionTimer", 0 },  /* = 0 (off, D606) */
     { "Game.NoHitFlash",  0 },   /* = 0 */
@@ -3957,7 +3989,15 @@ static Gfx *overlayEmitLocked(void)
         char dropText[112];   /* D1046: mod drop/import notice, top-left */
         const int dropOn = moddropNoticeText(dropText, sizeof(dropText)) &&
                            ptrFontBankGothic && ptrFontBankGothicChars;
-        if ((!s_showFps || !s_fpsText[0]) && !s_missionTimeText[0] && !dropOn) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        /* iOS is played with a Bluetooth controller: say so until one connects. */
+        /* GE_PADPROMPT=1 forces it on (the Simulator always exposes a virtual pad). */
+        const int padPrompt = (!inputPadConnected(0) || getenv("GE_PADPROMPT")) &&
+                              ptrFontBankGothic && ptrFontBankGothicChars;
+#else
+        const int padPrompt = 0;
+#endif
+        if ((!s_showFps || !s_fpsText[0]) && !s_missionTimeText[0] && !dropOn && !padPrompt) {
             return NULL;   /* nothing appended -> golden dumps byte-identical */
         }
         /* D213: FPS-only mini DL (top-right), panel closed. D606: the
@@ -3982,6 +4022,16 @@ static Gfx *overlayEmitLocked(void)
         }
         if (dropOn) {
             fgdl = drawText(fgdl, 6, 6, dropText, 0xffd040ff);
+        }
+        if (padPrompt) {
+            static const char *l1 = "CONNECT A CONTROLLER";
+            static const char *l2 = "PAIR IT IN SETTINGS - BLUETOOTH";
+            const s32 y = fh / 2 - 14;
+            fgdl = fillRect(fgdl, fw / 2 - measureText(l2) / 2 - 8, y - 6,
+                            fw / 2 + measureText(l2) / 2 + 8, y + 34, 0, 0, 0, 0xa0);
+            fgdl = microcode_constructor(fgdl);
+            fgdl = drawText(fgdl, fw / 2 - measureText(l1) / 2, y, l1, 0xffffffff);
+            fgdl = drawText(fgdl, fw / 2 - measureText(l2) / 2, y + 16, l2, 0xb0b0b0ff);
         }
         gDPPipeSync(fgdl++);
         gSPEndDisplayList(fgdl++);
@@ -4342,6 +4392,12 @@ int optionsRowIsShown(int i)
  * resolution, VSync, anti-aliasing, volumes and sensitivities carry no tip). */
 static const struct { const char *key, *help; } kRowHelp[] = {
     { "__DisplayMode", "Modern, original or custom graphics presets." },
+#if defined(__APPLE__)
+    { "__AirPlay", "Mirror the game to an Apple TV or AirPlay TV." },
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    { "__ICloudSaves", "Sync your save with iCloud Drive/GoldenEye, shared with the Mac." },
+#endif
     { "Video.FpsCap", "Auto matches your display. Above 60 adds blended in-between frames. The game still runs at 60." },   /* D578 */
     { "Video.AspectMode", "Fill window fits the picture to the whole window." },   /* D560: shown only while Fill window is selected (optionsRowHelp) */
     { "Video.CrosshairHide", "When off, the crosshair stays hidden, even with Sight on screen." },
@@ -4354,6 +4410,7 @@ static const struct { const char *key, *help; } kRowHelp[] = {
     { "Input.AimRange", "Sets how far the crosshair can move from the center." },
     { "Input.CrosshairCursor", "Uses the crosshair as the mouse pointer in this menu." },
     { "Input.ControlScheme", "Choose the port's modern controls or the original game's." },
+    { "Input.N64StickResponse", "Higher is gentler near the centre; full tilt is unchanged. 0 is the N64's straight line." },
     { "Bond.Control", "The original game's control presets." },
     { "Input.PadPreset", "Xbox Series-style presets, or your own custom layout." },
     { "Input.PadSouthpaw", "Swaps the fire and aim triggers." },
@@ -4378,6 +4435,7 @@ static const struct { const char *key, *help; } kRowHelp[] = {
     { "Mod.XblaGuns", "Experimental HD weapons; needs XBLA HD textures on." },   /* D1161 */
     { "Game.HudScale", "Scales ammo, pickup text, dialogue and this menu." },
     { "Game.SkipIntro", "Skips the intro and opens the file select screen." },
+    { "Game.Inactive", "Pauses and mutes the game while another app is in front." },
     { "Game.AllUnlocked", "Unlocks all levels, 007 mode and every cheat." },
     { "Game.CheckUpdates", "Notifies you when a new version is available." },
     { "Game.MissionTimer", "Shows the mission elapsed time on screen (top-right, under the FPS readout)." },

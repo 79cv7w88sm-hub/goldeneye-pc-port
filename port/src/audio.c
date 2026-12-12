@@ -294,8 +294,20 @@ static void audioServiceDeviceRequests(void)
     }
 }
 
+/* Window inactive (Game.Inactive != Keep running): drop every buffer the
+ * game produces and flush what is already queued, so the game goes silent at
+ * once instead of playing out the queue's tail. */
+static volatile int s_inactiveMute = 0;
+
+void audioSetInactiveMute(int on)
+{
+    s_inactiveMute = on;
+    if (on && dev) SDL_ClearQueuedAudio(dev);
+}
+
 void audioSetNextBuffer(const s16 *buf, u32 len)
 {
+    if (s_inactiveMute) return;
     audioServiceDeviceRequests();
     if (!s_audioDumpChecked) {
         s_audioDumpChecked = 1;

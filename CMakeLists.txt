@@ -51,7 +51,7 @@ if(NOT DEFINED CMAKE_C_COMPILER)
   endif()
 endif()
 
-if(APPLE)
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # CMAKE_OSX_ARCHITECTURES is normally EMPTY here (the build targets the host
   # arch), so an arm64 Mac used to fall into the 10.13 (Intel) floor and ld
   # warned that the brew-gcc aarch64 runtime libs and the generated .s objects
@@ -148,7 +148,13 @@ message(STATUS "Target arch: ${TARGET_ARCH} (64bit=${TARGET_IS_64BIT})")
 # overlaps 16 TiB). Fed to the compiler (-DPORT_ADDR_BASE) and to
 # scripts/gen_macho_syms.py --base for the romassets absolute symbols, so the
 # cart pairing (romdata.c CART_HOST vs romassets_*.s values) agrees.
-if(APPLE AND TARGET_ARCH MATCHES "^aarch64$")
+if(IOS)
+  # iOS apps get a much smaller address space than macOS (tens of GiB, not
+  # 128 TiB), so 16 TiB is unmappable there. 32 GiB is above the executable,
+  # the default malloc zones and the dyld shared cache, and leaves the 4 GiB
+  # window inside the default (non-extended) iOS VM limit.
+  set(PORT_ADDR_BASE 0x7000000000 CACHE STRING "Host base of the N64 address window (iOS)")
+elseif(APPLE AND TARGET_ARCH MATCHES "^aarch64$")
   set(PORT_ADDR_BASE 0x100000000000 CACHE STRING "Host base of the N64 address window (arm64 macOS)")
 else()
   set(PORT_ADDR_BASE 0x0 CACHE STRING "Host base of the N64 address window")
@@ -156,6 +162,8 @@ endif()
 
 if(WIN32)
   set(TARGET_OS "windows")
+elseif(IOS)
+  set(TARGET_OS "ios")
 elseif(APPLE)
   set(TARGET_OS "osx")
 elseif(UNIX)
@@ -241,10 +249,19 @@ configure_file(
 # bin/../include) and generate an absolute-path include.
 get_filename_component(_PORT_GCC_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
 if(APPLE)
-  execute_process(
-    COMMAND xcrun --show-sdk-path
-    OUTPUT_VARIABLE _PORT_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
+  # The target SDK: macOS, or the iOS / iOS Simulator SDK for an iOS build.
+  if(IOS AND IS_DIRECTORY "${CMAKE_OSX_SYSROOT}")
+    set(_PORT_MACOS_SDK "${CMAKE_OSX_SYSROOT}")
+  else()
+    set(_PORT_SDK_NAME macosx)
+    if(IOS)
+      set(_PORT_SDK_NAME "${CMAKE_OSX_SYSROOT}")
+    endif()
+    execute_process(
+      COMMAND xcrun --sdk ${_PORT_SDK_NAME} --show-sdk-path
+      OUTPUT_VARIABLE _PORT_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+  endif()
   if(NOT _PORT_MACOS_SDK)
     message(FATAL_ERROR "Cannot locate the macOS SDK; install the Xcode Command Line Tools")
   endif()
@@ -421,6 +438,21 @@ if(NOT MINGW)
     # downgrades them to warnings — the C counterpart of the -Wno-error lines
     # above, and the documented path for building older C against GCC 14+.
     add_compile_options($<$<COMPILE_LANGUAGE:C>:-fpermissive>)
+  elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    # Apple clang (required for iOS, where GNU GCC cannot target): clang has
+    # no -fplan9-extensions, but -fms-extensions gives the same anonymous
+    # embedded-struct layout for `inherits`. The base is always the first
+    # member, so the implicit derived->base pointer conversion plan9 adds is
+    # the same address (clang only warns). The rest are the clang spellings
+    # of GCC's -fpermissive leniencies.
+    add_compile_options(
+      $<$<COMPILE_LANGUAGE:C>:-fms-extensions>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-microsoft-anon-tag>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-function-pointer-types>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-error=implicit-int>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-error=return-type>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-error=int-to-pointer-cast>
+      $<$<COMPILE_LANGUAGE:C>:-Wno-error=incompatible-library-redeclaration>)
   endif()
 endif()
 
@@ -484,12 +516,29 @@ endif()
 # port/shim first: PC-only shadow headers (bondtypes.h, bondconstants.h,
 # PR/gbi.h) that fix N64-compiler assumptions without touching src/ or
 # include/. Inert in the N64 build (its Makefile never sees port/shim).
+# Apple clang + libc++ (the iOS build): <cmath>/<cstddef>/<cstring> need
+# libc++'s own wrapper headers, but port/shim, the decomp include/ and src/
+# (sched.h) carry same-named headers on -I that shadow them (libstdc++ does
+# not care). For C++ TUs those three dirs are searched only after the system
+# headers (-idirafter). The SDK's fortify macros (memcpy ->
+# __builtin___memcpy_chk) also break the port's own libc prototypes.
+set(_PORT_SHIM_INC "${CMAKE_SOURCE_DIR}/port/shim")
+set(_PORT_GAME_INC "${CMAKE_SOURCE_DIR}/include")
+set(_PORT_SRC_INC  "${CMAKE_SOURCE_DIR}/src")
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_definitions(_FORTIFY_SOURCE=0)
+  foreach(_v _PORT_SHIM_INC _PORT_GAME_INC _PORT_SRC_INC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-idirafter ${${_v}}>")
+    set(${_v} "$<$<NOT:$<COMPILE_LANGUAGE:CXX>>:${${_v}}>")
+  endforeach()
+endif()
+
 include_directories(
-  "${CMAKE_SOURCE_DIR}/port/shim"
+  "${_PORT_SHIM_INC}"
   "${CMAKE_SOURCE_DIR}"
-  "${CMAKE_SOURCE_DIR}/include"
+  "${_PORT_GAME_INC}"
   "${CMAKE_SOURCE_DIR}/include/PR"
-  "${CMAKE_SOURCE_DIR}/src"
+  "${_PORT_SRC_INC}"
   "${CMAKE_SOURCE_DIR}/src/game"
   "${CMAKE_SOURCE_DIR}/src/libultra"
   "${CMAKE_SOURCE_DIR}/src/libultra/audio"
@@ -533,6 +582,8 @@ configure_file(
 if(NOT GL_LIBRARY)
   if(WIN32)
     set(GL_LIBRARY opengl32)
+  elseif(IOS)
+    set(GL_LIBRARY "-framework OpenGLES")
   elseif(APPLE)
     set(GL_LIBRARY "-framework OpenGL")
   else()
@@ -547,6 +598,14 @@ if(NOT EXTRA_LIBRARIES)
     set(EXTRA_LIBRARIES dbghelp -static-libstdc++ pthread)
   elseif(WIN32)
     set(EXTRA_LIBRARIES dbghelp -static-libstdc++)
+  elseif(IOS)
+    # Static SDL2 on iOS pulls in these system frameworks.
+    set(EXTRA_LIBRARIES c++ m pthread
+      "-framework UIKit" "-framework Foundation" "-framework QuartzCore"
+      "-framework CoreGraphics" "-framework CoreAudio" "-framework AudioToolbox"
+      "-framework AVFoundation" "-framework CoreMotion" "-framework GameController"
+      "-framework CoreHaptics" "-framework CoreBluetooth" "-framework Metal"
+      "-framework CoreFoundation" "-framework UniformTypeIdentifiers")
   elseif(APPLE)
     set(EXTRA_LIBRARIES stdc++ m pthread)
   else()
@@ -679,6 +738,7 @@ if(APPLE)
     OUTPUT "${SRC_DRAM_SYMS_EXPANDED}"
     COMMAND "${CMAKE_C_COMPILER}" "-E"
             "-I${CMAKE_SOURCE_DIR}/port/include"
+            "-DPORT_ADDR_BASE=${PORT_ADDR_BASE}"
             ${_dram_syms_pp_def}
             "${SRC_DRAM_SYMS_INPUT}"
             "-o" "${SRC_DRAM_SYMS_EXPANDED}"
@@ -892,6 +952,48 @@ set(BIN_NAME "ge007${BIN_REGION}.${TARGET_ARCH}")
 # (which calls the real skyRender, then draws an XBLA level backdrop if one is installed)
 set_source_files_properties("${CMAKE_SOURCE_DIR}/src/game/lv.c" PROPERTIES COMPILE_DEFINITIONS "skyRender=portSkyRenderHook")
 
+# macOS menu bar (Settings..., Game menu). The rest of the port is built with
+# GNU GCC, which cannot parse Apple's Cocoa headers, so this one Objective-C
+# file is compiled by Apple clang into an object linked into the target.
+if(APPLE AND NOT IOS)
+  set(_MACMENU_OBJ "${CMAKE_BINARY_DIR}/macmenu.o")
+  set(_MACMENU_ARCH "${CMAKE_OSX_ARCHITECTURES}")
+  if(NOT _MACMENU_ARCH)
+    set(_MACMENU_ARCH "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+  endif()
+  add_custom_command(
+    OUTPUT "${_MACMENU_OBJ}"
+    COMMAND xcrun clang -x objective-c -arch ${_MACMENU_ARCH}
+            -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -O2
+            -I "${CMAKE_SOURCE_DIR}/port/include"
+            -c "${CMAKE_SOURCE_DIR}/port/src/macmenu.m" -o "${_MACMENU_OBJ}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/port/src/macmenu.m" "${CMAKE_SOURCE_DIR}/port/include/macmenu.h"
+            "${CMAKE_SOURCE_DIR}/port/include/airplay.h"
+    COMMENT "Compiling macmenu.m with Apple clang")
+  set_source_files_properties("${_MACMENU_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  list(APPEND SRC "${_MACMENU_OBJ}")
+  # iCloud Drive save sync (port/src/cloudsave_apple.m), same way.
+  set(_CLOUDSAVE_OBJ "${CMAKE_BINARY_DIR}/cloudsave_apple.o")
+  add_custom_command(
+    OUTPUT "${_CLOUDSAVE_OBJ}"
+    COMMAND xcrun clang -x objective-c -fobjc-arc -arch ${_MACMENU_ARCH}
+            -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -O2
+            -I "${CMAKE_SOURCE_DIR}/port/include"
+            -c "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m" -o "${_CLOUDSAVE_OBJ}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m" "${CMAKE_SOURCE_DIR}/port/include/cloudsave.h"
+    COMMENT "Compiling cloudsave_apple.m with Apple clang")
+  set_source_files_properties("${_CLOUDSAVE_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  list(APPEND SRC "${_CLOUDSAVE_OBJ}")
+endif()
+
+# iPhone / iPad: AirPlay help and the iPad menu bar (Objective-C, Apple clang).
+if(IOS)
+  enable_language(OBJC)
+  list(APPEND SRC "${CMAKE_SOURCE_DIR}/port/src/airplay_ios.m" "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m")
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/port/src/airplay_ios.m" "${CMAKE_SOURCE_DIR}/port/src/cloudsave_apple.m"
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+endif()
+
 add_executable(ge007 ${SRC})
 target_link_libraries(ge007 ${LIBS})
 if(GE_ONLINE)
@@ -900,6 +1002,25 @@ if(GE_ONLINE)
   target_include_directories(ge007 PRIVATE "${CMAKE_SOURCE_DIR}/port/external/enet/include")
 endif()
 set_target_properties(ge007 PROPERTIES OUTPUT_NAME "${BIN_NAME}")
+if(IOS)
+  # iPhone / iPad: an app bundle. Game data (your ROM + the generated
+  # sidecars) lives in the app's Documents folder, not in the bundle.
+  set(GE_IOS_BUNDLE_ID "local.goldeneye-pc-port.ios" CACHE STRING "iOS bundle identifier")
+  set_target_properties(ge007 PROPERTIES
+    OUTPUT_NAME "GoldenEye"
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/packaging/ios/Info.plist.in"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "${GE_IOS_BUNDLE_ID}"
+    MACOSX_BUNDLE_EXECUTABLE_NAME "GoldenEye"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${GE007_VERSION}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "1")
+  # Home-screen icon from your own art, if packaging/make_icons.sh made one
+  # (packaging/local/ is git-ignored). Copied every build so it can change.
+  set(GE_IOS_ICON_DIR "${CMAKE_SOURCE_DIR}/packaging/local/icons/ios")
+  add_custom_command(TARGET ge007 POST_BUILD
+    COMMAND /bin/sh -c "[ -d '${GE_IOS_ICON_DIR}' ] && cp '${GE_IOS_ICON_DIR}'/AppIcon*.png \"$<TARGET_BUNDLE_DIR:ge007>/\" || true"
+    VERBATIM)
+endif()
 if(WIN32)
   set_target_properties(ge007 PROPERTIES WIN32_EXECUTABLE TRUE)
   # Explorer/taskbar icon: the original crosshair mark (cmake/icon/ge007.rc,

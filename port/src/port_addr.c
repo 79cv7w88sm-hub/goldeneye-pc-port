@@ -32,6 +32,9 @@
 #if defined(PLATFORM_MACOS) && defined(PLATFORM_ARM)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#elif defined(PLATFORM_IOS)
+#include <mach/mach.h>   /* vm_map: mach_vm.h is macOS-only */
+#include <TargetConditionals.h>
 #endif
 
 uintptr_t g_portImageBase = 0;
@@ -192,12 +195,78 @@ void portAddrInit(void)
         /* Non-clobbering: VM_FLAGS_FIXED without VM_FLAGS_OVERWRITE fails with
          * KERN_NO_SPACE if the range is already in use, rather than silently
          * replacing a live mapping (mmap MAP_FIXED on macOS does the latter). */
+#if defined(PLATFORM_IOS)
+        typedef vm_address_t mach_vm_address_t;
+        vm_address_t addr = (vm_address_t)PORT_ADDR_BASE;
+        kern_return_t kr = vm_map(mach_task_self(), &addr,
+                                  (vm_size_t)PORT_ADDR_WINDOW, 0,
+                                  VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE,
+                                  VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT);
+#if TARGET_OS_SIMULATOR
+        if (kr == KERN_NO_SPACE) {
+            /* The Simulator emulates iOS's smaller address space by having
+             * dyld_sim reserve everything from the shared cache to 63 GiB as
+             * one inaccessible, unbacked placeholder. On a device that range
+             * is ordinary free space. Release our 4 GiB slice of it, but only
+             * if the slice really is that placeholder (one region, no access,
+             * nothing resident), then map the window there. */
+            vm_address_t ra = (vm_address_t)PORT_ADDR_BASE;
+            vm_size_t rs = 0;
+            vm_region_basic_info_data_64_t info;
+            mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t obj = MACH_PORT_NULL;
+            if (vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64,
+                             (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS &&
+                ra <= (vm_address_t)PORT_ADDR_BASE &&
+                ra + rs >= (vm_address_t)PORT_ADDR_BASE + (vm_size_t)PORT_ADDR_WINDOW &&
+                info.protection == VM_PROT_NONE && info.max_protection == VM_PROT_NONE) {
+                if (vm_deallocate(mach_task_self(), (vm_address_t)PORT_ADDR_BASE,
+                                  (vm_size_t)PORT_ADDR_WINDOW) == KERN_SUCCESS) {
+                    addr = (vm_address_t)PORT_ADDR_BASE;
+                    kr = vm_map(mach_task_self(), &addr, (vm_size_t)PORT_ADDR_WINDOW, 0,
+                                VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE,
+                                VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT);
+                    sysLogPrintf(LOG_NOTE, "portAddr: Simulator: took the window out of the "
+                                 "dyld_sim placeholder (%s)", kr == KERN_SUCCESS ? "ok" : "failed");
+                }
+            }
+        }
+#endif
+#else
         mach_vm_address_t addr = (mach_vm_address_t)PORT_ADDR_BASE;
         kern_return_t kr = mach_vm_map(mach_task_self(), &addr,
                                        (mach_vm_size_t)PORT_ADDR_WINDOW, 0,
                                        VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE,
                                        VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT);
+#endif
         if (kr != KERN_SUCCESS || addr != (mach_vm_address_t)PORT_ADDR_BASE) {
+#if defined(PLATFORM_IOS)
+            {   /* Diagnostic: list the address space so a base can be chosen. */
+                vm_address_t ra = 0, prevEnd = 0;
+                for (int n = 0; n < 4000; n++) {
+                    vm_size_t rs = 0;
+                    vm_region_basic_info_data_64_t info;
+                    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t obj = MACH_PORT_NULL;
+                    if (vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64,
+                                     (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+                    if (ra - prevEnd >= 0x40000000ULL)
+                        sysLogPrintf(LOG_NOTE, "portAddr: gap 0x%llx-0x%llx (%llu MiB)",
+                                     (unsigned long long)prevEnd, (unsigned long long)ra,
+                                     (unsigned long long)((ra - prevEnd) >> 20));
+                    if (rs >= 0x40000000ULL)
+                        sysLogPrintf(LOG_NOTE, "portAddr: big region 0x%llx-0x%llx prot %d/%d",
+                                     (unsigned long long)ra, (unsigned long long)(ra + rs),
+                                     info.protection, info.max_protection);
+                    prevEnd = ra + rs; ra += rs;
+                }
+                sysLogPrintf(LOG_NOTE, "portAddr: last region ends at 0x%llx", (unsigned long long)prevEnd);
+                vm_address_t any = 0;
+                kern_return_t k2 = vm_allocate(mach_task_self(), &any, (vm_size_t)PORT_ADDR_WINDOW, VM_FLAGS_ANYWHERE);
+                sysLogPrintf(LOG_NOTE, "portAddr: 4 GiB anywhere -> 0x%llx (%s)",
+                             (unsigned long long)any, mach_error_string(k2));
+            }
+#endif
             sysFatalError("portAddr: cannot reserve the 4 GiB N64 window at "
                           "0x%llx (%s). See docs/dev/MACOS-ARM64-PLAN.md sec 2.",
                           (unsigned long long)PORT_ADDR_BASE, mach_error_string(kr));

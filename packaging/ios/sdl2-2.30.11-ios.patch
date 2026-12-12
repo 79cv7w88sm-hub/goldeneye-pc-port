@@ -1,0 +1,60 @@
+diff --git a/src/video/uikit/SDL_uikitwindow.m b/src/video/uikit/SDL_uikitwindow.m
+index 8ce26a5f..8743c4d8 100644
+--- a/src/video/uikit/SDL_uikitwindow.m
++++ b/src/video/uikit/SDL_uikitwindow.m
+@@ -209,6 +209,24 @@ int UIKit_CreateWindow(_THIS, SDL_Window *window)
+         /* !!! FIXME: can we have a smaller view? */
+         uiwindow = [[SDL_uikitwindow alloc] initWithFrame:data.uiscreen.bounds];
+ 
++        /* GoldenEye patch: iOS 27 SDK apps must use the scene lifecycle, and a
++         * window that isn't attached to a scene is never shown. Attach it to
++         * the app's window scene (waiting briefly for it to connect). */
++        if (@available(iOS 13.0, tvOS 13.0, *)) {
++            UIWindowScene *scene = nil;
++            for (int i = 0; i < 300 && scene == nil; i++) {
++                for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
++                    if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
++                }
++                if (scene == nil) {
++                    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
++                }
++            }
++            if (scene != nil) {
++                uiwindow.windowScene = scene;
++            }
++        }
++
+         /* put the window on an external display if appropriate. */
+         if (data.uiscreen != [UIScreen mainScreen]) {
+             [uiwindow setScreen:data.uiscreen];
+diff --git a/src/joystick/iphoneos/SDL_mfijoystick.m b/src/joystick/iphoneos/SDL_mfijoystick.m
+index 6ff8e0e0..f2a5aaea 100644
+--- a/src/joystick/iphoneos/SDL_mfijoystick.m
++++ b/src/joystick/iphoneos/SDL_mfijoystick.m
+@@ -1208,11 +1208,22 @@ static void IOS_MFIJoystickUpdate(SDL_Joystick *joystick)
+                 return;
+             }
+ 
++            /* GoldenEye patch: Apple reports Nintendo pads by position (its
++             * buttonA is the Switch's bottom "B"). Report them by their printed
++             * letters instead, as SDL's HIDAPI driver does on the Mac, so A is A. */
++            BOOL byLetter = NO;
++            if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *)) {
++                if ((device->is_switch_pro || device->is_switch_joycon_pair) &&
++                    [gamepad.buttonA.sfSymbolsName hasPrefix:@"b."]) {
++                    byLetter = YES;
++                }
++            }
++
+             /* These buttons are part of the original MFi spec */
+-            buttons[button_count++] = gamepad.buttonA.isPressed;
+-            buttons[button_count++] = gamepad.buttonB.isPressed;
+-            buttons[button_count++] = gamepad.buttonX.isPressed;
+-            buttons[button_count++] = gamepad.buttonY.isPressed;
++            buttons[button_count++] = byLetter ? gamepad.buttonB.isPressed : gamepad.buttonA.isPressed;
++            buttons[button_count++] = byLetter ? gamepad.buttonA.isPressed : gamepad.buttonB.isPressed;
++            buttons[button_count++] = byLetter ? gamepad.buttonY.isPressed : gamepad.buttonX.isPressed;
++            buttons[button_count++] = byLetter ? gamepad.buttonX.isPressed : gamepad.buttonY.isPressed;
+             buttons[button_count++] = gamepad.leftShoulder.isPressed;
+             buttons[button_count++] = gamepad.rightShoulder.isPressed;
+ 
